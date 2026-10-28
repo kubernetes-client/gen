@@ -14,8 +14,12 @@
 # limitations under the License.
 
 import argparse
+import json
+import os
 import re
 from pathlib import Path
+
+import python_delete_results
 
 
 parser = argparse.ArgumentParser(
@@ -31,6 +35,20 @@ parser.add_argument(
 args = parser.parse_args()
 
 qualified_package_name = f"{args.namespace}.{args.package_name}"
+typed_deletes = {}
+if (
+    args.package_name == "client"
+    and args.namespace in ("kubernetes", "kubernetes.aio")
+    and not os.environ.get("KUBERNETES_CRD_MODE")
+):
+    with (args.output_directory / "swagger.json").open() as spec_file:
+        typed_deletes = python_delete_results.delete_results(json.load(spec_file))
+# Every file that the typed DELETE results must change, by directory and key.
+pending_deletes = {
+    (directory, tag) for directory in ("docs", "api") for tag in typed_deletes
+}
+if typed_deletes:
+    pending_deletes.add(("client", python_delete_results.key("api_client")))
 
 # Swagger 2 exposes these IntOrString fields as free-form objects, which makes
 # the generated Pydantic validators reject valid scalar values. Kubernetes
@@ -301,6 +319,18 @@ for path, file_type in [
                     r"\1            _preload_content=False,\n",
                     text,
                 )
+    output = (path.parent.name, python_delete_results.key(path.stem))
+    if output in pending_deletes:
+        pending_deletes.remove(output)
+        match output:
+            case ("docs", tag):
+                text = python_delete_results.update_docs(text, typed_deletes[tag])
+            case ("api", tag):
+                text = python_delete_results.update_api(
+                    text, typed_deletes[tag], qualified_package_name
+                )
+            case _:
+                text = python_delete_results.update_decoder(text, typed_deletes)
     # Generated files otherwise fail git diff --check on trailing whitespace
     # and extra blank lines at EOF.
     lines = text.splitlines()
@@ -378,3 +408,6 @@ for path, file_type in [
     path.write_text(
         "\n".join(line.rstrip(" \t") for line in lines) + "\n"
     )
+
+if pending_deletes:
+    raise ValueError(f"Missing generated files for DELETE results: {sorted(pending_deletes)}")
