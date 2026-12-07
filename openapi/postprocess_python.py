@@ -275,6 +275,23 @@ for path, file_type in [
                         "'application/apply-patch+yaml'\n"
                         "            ):\n",
                     )
+                # rest_client_timeout.diff:
+                # Accept the documented (connection, read) timeout pair.
+                # aiohttp already handles numbers and ClientTimeout objects.
+                if "sock_read=timeout[1],\n" not in text:
+                    text = text.replace(
+                        "        timeout = _request_timeout or 5 * 60\n",
+                        "        timeout = _request_timeout or 5 * 60\n"
+                        "        if isinstance(timeout, tuple) and len(timeout) == 2:\n"
+                        "            # A (connection, read) pair has no total limit, "
+                        "so a long\n"
+                        "            # response such as a watch only fails when "
+                        "reads stall.\n"
+                        "            timeout = aiohttp.ClientTimeout(\n"
+                        "                connect=timeout[0],\n"
+                        "                sock_read=timeout[1],\n"
+                        "            )\n",
+                    )
             elif path.parent.name == "api":
                 text = re.sub(
                     r"(?m)^    def (_[A-Za-z_][A-Za-z0-9_]*_serialize\()",

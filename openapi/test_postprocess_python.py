@@ -385,6 +385,7 @@ class PythonPostprocessingTest(unittest.TestCase):
                 "        }\n"
                 "        return kwargs\n\n"
                 "    async def request(self, method, headers, body):\n"
+                "        timeout = _request_timeout or 5 * 60\n"
                 "        args = {}\n"
                 "        if self.proxy:\n"
                 '            args["proxy"] = self.proxy\n'
@@ -496,7 +497,22 @@ class PythonPostprocessingTest(unittest.TestCase):
                 "'application/apply-patch+yaml'\n",
                 rest_text,
             )
+            self.assertIn(
+                "        timeout = _request_timeout or 5 * 60\n"
+                "        if isinstance(timeout, tuple) and len(timeout) == 2:\n"
+                "            # A (connection, read) pair has no total limit, "
+                "so a long\n"
+                "            # response such as a watch only fails when "
+                "reads stall.\n"
+                "            timeout = aiohttp.ClientTimeout(\n"
+                "                connect=timeout[0],\n"
+                "                sock_read=timeout[1],\n"
+                "            )\n"
+                "        args = {}\n",
+                rest_text,
+            )
             self.assertEqual(1, rest_text.count('"read_bufsize": 2**21,'))
+            self.assertEqual(1, rest_text.count("sock_read=timeout[1],"))
             self.assertEqual(
                 "from pydantic import BaseModel, validate_call, Field\n"
                 "import kubernetes.aio.client.models\n"
