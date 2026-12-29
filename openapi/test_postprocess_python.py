@@ -13,11 +13,324 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import json
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+import python_delete_results
+
+
+POD_GVK = {"group": "", "version": "v1", "kind": "Pod"}
+JOB_GVK = {"group": "batch", "version": "v1", "kind": "Job"}
+OBJECT = {"type": "object"}
+
+
+def reference(name):
+    return {"$ref": f"#/definitions/{name}"}
+
+
+def delete_operation(operation_id, tag, gvk, schema, action="delete"):
+    return {
+        "delete": {
+            "operationId": operation_id,
+            "tags": [tag],
+            "x-kubernetes-action": action,
+            "x-kubernetes-group-version-kind": gvk,
+            "responses": {
+                "200": {"schema": schema},
+                "202": {"schema": schema},
+                "401": {},
+            },
+        }
+    }
+
+
+def delete_spec():
+    return {
+        "definitions": {
+            "v1.Pod": {"x-kubernetes-group-version-kind": [POD_GVK]},
+            "v1.Job": {"x-kubernetes-group-version-kind": [JOB_GVK]},
+        },
+        "paths": {
+            "/pods/{name}": delete_operation(
+                "deleteNamespacedPod", "core_v1", POD_GVK, reference("v1.Pod")
+            ),
+            "/jobs/{name}": delete_operation(
+                "deleteNamespacedJob", "batch_v1", JOB_GVK, OBJECT
+            ),
+            "/pods": delete_operation(
+                "deleteCollectionNamespacedPod", "core_v1", POD_GVK,
+                reference("v1.Status"), action="deletecollection",
+            ),
+            "/pods/{name}/proxy": delete_operation(
+                "connectDeleteNamespacedPodProxy", "core_v1", POD_GVK,
+                {"type": "string"}, action="connect",
+            ),
+            "/custom/{name}": {
+                "delete": {
+                    "operationId": "deleteNamespacedCustomObject",
+                    "tags": ["custom_objects"],
+                    "responses": {"200": {"schema": OBJECT}},
+                }
+            },
+        },
+    }
+
+
+def generated_api(library, package, method, model, returned):
+    # The parts of a generated API module that hold a DELETE's result type.
+    prefix, wrapper = {
+        "urllib3": ("", "Tuple[{}, int, Dict[str, str]]"),
+        "asyncio": ("async ", "ApiResponse[{}]"),
+    }[library]
+    text = (
+        f"from {package}.models.{model[:2].lower()}_{model[2:].lower()} import {model}\n"
+        f"from {package}.api_client import ApiClient\n\n\n"
+        "class Api:\n"
+    )
+    for name, annotation in (
+        (method, returned),
+        (f"{method}_with_http_info", wrapper.format(returned)),
+        ("delete_unrelated", "object"),
+    ):
+        response = returned if name.startswith(method) else "object"
+        text += (
+            f"    {prefix}def {name}(\n"
+            "        self,\n"
+            f"    ) -> {annotation}:\n"
+            "        _response_types_map: Dict[str, Optional[str]] = {\n"
+            f"            '200': \"{response}\",\n"
+            f"            '202': \"{response}\",\n"
+            "            '401': None,\n"
+            "        }\n"
+        )
+    return text
+
+
+def generated_docs(method, returned_signature, returned_link):
+    return (
+        "# Api\n"
+        f"\n# **{method}**\n"
+        f"> {returned_signature} {method}(name)\n"
+        f"\n### Return type\n\n{returned_link}\n"
+        "\n# **delete_unrelated**\n"
+        "> object delete_unrelated(name)\n"
+        "\n### Return type\n\n**object**\n"
+    )
+
+
+GENERATED_API_CLIENT = """\
+class ApiClient:
+    def deserialize(self, data, response_type):
+        return self.__deserialize(data, response_type)
+
+    def __deserialize(self, data, klass):
+        return klass, data
+"""
+
+
+class DeleteResultsTest(unittest.TestCase):
+    pod = python_delete_results.DeleteResult("V1Pod", "v1", "Pod", ("200", "202"))
+    job = python_delete_results.DeleteResult("V1Job", "batch/v1", "Job", ("200", "202"))
+
+    def test_reads_resource_deletes_only(self):
+        self.assertEqual(
+            {
+                "corev1api": {"deletenamespacedpod": self.pod},
+                "batchv1api": {"deletenamespacedjob": self.job},
+            },
+            python_delete_results.delete_results(delete_spec()),
+        )
+
+    def test_rejects_ambiguous_definitions(self):
+        spec = delete_spec()
+        spec["definitions"]["v1.OtherPod"] = spec["definitions"]["v1.Pod"]
+        with self.assertRaisesRegex(
+            ValueError, r"deleteNamespacedPod: .*\['v1\.Pod', 'v1\.OtherPod'\]"
+        ):
+            python_delete_results.delete_results(spec)
+
+    def test_rejects_unexpected_responses(self):
+        for responses in (
+            {"200": {"schema": reference("v1.Status")}},
+            {"200": {"schema": reference("v1.Job")}},
+            {"200": {}},
+            {"204": {"schema": OBJECT}},
+            {"401": {}},
+        ):
+            with self.subTest(responses=responses):
+                spec = delete_spec()
+                spec["paths"]["/pods/{name}"]["delete"]["responses"] = responses
+                with self.assertRaisesRegex(
+                    ValueError, "deleteNamespacedPod: expected 200 or 202 responses"
+                ):
+                    python_delete_results.delete_results(spec)
+
+    def test_rejects_api_without_model_import(self):
+        text = generated_api(
+            "urllib3", "kubernetes.client", "delete_namespaced_pod", "V1Pod", "V1Pod"
+        ).replace("import V1Pod\n", "import V1Other\n")
+        with self.assertRaisesRegex(ValueError, "did not import V1Pod"):
+            python_delete_results.update_api(
+                text, {"deletenamespacedpod": self.pod}, "kubernetes.client"
+            )
+
+    def test_rejects_missing_methods(self):
+        results = {"deletenamespacedpod": self.pod}
+        with self.assertRaisesRegex(ValueError, "Missing generated DELETE methods"):
+            python_delete_results.update_api(
+                "from kubernetes.client.api_client import ApiClient\n",
+                results, "kubernetes.client",
+            )
+        with self.assertRaisesRegex(ValueError, "Missing DELETE documentation"):
+            python_delete_results.update_docs("# Api\n", results)
+
+    def test_decoder_selects_model_from_response(self):
+        class ApiValueError(ValueError):
+            pass
+
+        namespace = {"ApiValueError": ApiValueError}
+        exec(
+            python_delete_results.update_decoder(
+                GENERATED_API_CLIENT,
+                python_delete_results.delete_results(delete_spec()),
+            ),
+            namespace,
+        )
+        client = namespace["ApiClient"]()
+        pod = {"apiVersion": "v1", "kind": "Pod"}
+        status = {"apiVersion": "v1", "kind": "Status"}
+        for data, response_type, expected in (
+            (pod, "V1Pod | V1Status", "V1Pod"),
+            (status, "V1Pod | V1Status", "V1Status"),
+            (status, "V1Job | V1Status", "V1Status"),
+            ({}, "object", "object"),
+        ):
+            with self.subTest(data=data, response_type=response_type):
+                self.assertEqual(
+                    (expected, data), client.deserialize(data, response_type)
+                )
+        for data, message in (
+            ({"apiVersion": "batch/v1", "kind": "Job"}, "got batch/v1/Job"),
+            (
+                {"apiVersion": "meta.k8s.io/v1", "kind": "PartialObjectMetadata"},
+                "got meta.k8s.io/v1/PartialObjectMetadata",
+            ),
+            ({"kind": "Pod"}, "Expected apiVersion and kind"),
+            ({"apiVersion": "v1"}, "Expected apiVersion and kind"),
+            ("", "Expected apiVersion and kind"),
+        ):
+            with self.subTest(data=data):
+                with self.assertRaisesRegex(ApiValueError, message):
+                    client.deserialize(data, "V1Pod | V1Status")
+
+
+class DeletePostprocessingTest(unittest.TestCase):
+    methods = (
+        ("CoreV1Api.md", "core_v1_api.py", "delete_namespaced_pod", "V1Pod",
+         "V1Pod", "[**V1Pod**](V1Pod.md)"),
+        ("BatchV1Api.md", "batch_v1_api.py", "delete_namespaced_job", "V1Job",
+         "object", "**object**"),
+    )
+
+    def setUp(self):
+        temporary_directory = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary_directory.cleanup)
+        self.output = Path(temporary_directory.name)
+        self.api = self.output / "client" / "api"
+        self.docs = self.output / "docs"
+        self.api_client = self.output / "client" / "api_client.py"
+        self.api.mkdir(parents=True)
+        self.docs.mkdir()
+
+    def write(self, library):
+        (self.output / "swagger.json").write_text(json.dumps(delete_spec()))
+        (self.output / "README.md").write_text("# client\n")
+        self.api_client.write_text(GENERATED_API_CLIENT)
+        for doc, module, method, model, returned, link in self.methods:
+            (self.docs / doc).write_text(generated_docs(method, returned, link))
+            (self.api / module).write_text(
+                generated_api(library, "client", method, model, returned)
+            )
+
+    def run_postprocess(self, library, namespace, **environment):
+        return subprocess.run(
+            [
+                sys.executable,
+                str(Path(__file__).with_name("postprocess_python.py")),
+                str(self.output), "client", library, namespace,
+            ],
+            env=os.environ | environment, capture_output=True, text=True,
+        )
+
+    def test_types_results_and_can_run_again(self):
+        for library, namespace in (
+            ("urllib3", "kubernetes"),
+            ("asyncio", "kubernetes.aio"),
+        ):
+            self.write(library)
+            for run in ("first", "second"):
+                with self.subTest(library=library, run=run):
+                    result = self.run_postprocess(library, namespace)
+                    self.assertEqual(0, result.returncode, result.stderr)
+                    package = f"{namespace}.client"
+                    for doc, module, method, model, _, _ in self.methods:
+                        union = f"{model} | V1Status"
+                        self.assertEqual(
+                            generated_api(library, package, method, model, union).replace(
+                                f"from {package}.api_client",
+                                f"from {package}.models.v1_status import V1Status\n"
+                                f"from {package}.api_client",
+                            ),
+                            (self.api / module).read_text(),
+                        )
+                        self.assertEqual(
+                            generated_docs(
+                                method, union,
+                                f"[**{model}**]({model}.md) or [**V1Status**](V1Status.md)",
+                            ),
+                            (self.docs / doc).read_text(),
+                        )
+                    self.assertEqual(
+                        1, self.api_client.read_text().count("_DELETE_MODELS = {")
+                    )
+                    self.assertEqual(
+                        1, self.api_client.read_text().count("_DELETE_MODELS.get(")
+                    )
+
+    def test_leaves_other_clients_unchanged(self):
+        for library, namespace, environment in (
+            ("urllib3", "kubernetes", {"KUBERNETES_CRD_MODE": "true"}),
+            ("asyncio", "kubernetes_asyncio", {}),
+        ):
+            with self.subTest(namespace=namespace, environment=environment):
+                self.write(library)
+                result = self.run_postprocess(library, namespace, **environment)
+                self.assertEqual(0, result.returncode, result.stderr)
+                for path in self.output.rglob("*"):
+                    if path.suffix in (".py", ".md"):
+                        self.assertNotIn("V1Status", path.read_text(), path)
+
+    def test_rejects_missing_files(self):
+        for path in (
+            self.api / "core_v1_api.py",
+            self.docs / "CoreV1Api.md",
+            self.api_client,
+        ):
+            with self.subTest(path=path.name):
+                self.write("urllib3")
+                path.unlink()
+                result = self.run_postprocess("urllib3", "kubernetes")
+                self.assertNotEqual(0, result.returncode)
+                self.assertIn(
+                    "Missing generated files for DELETE results: "
+                    f"[('{path.parent.name}', '{python_delete_results.key(path.stem)}')]",
+                    result.stderr,
+                )
 
 
 class PythonPostprocessingTest(unittest.TestCase):
@@ -28,6 +341,7 @@ class PythonPostprocessingTest(unittest.TestCase):
             package_directory = output_directory / "client"
             docs_directory.mkdir()
             package_directory.mkdir()
+            (output_directory / "swagger.json").write_text('{"paths": {}, "definitions": {}}')
 
             readme = output_directory / "README.md"
             model_doc = docs_directory / "V1Pod.md"
@@ -272,6 +586,14 @@ class PythonPostprocessingTest(unittest.TestCase):
                 "            _request_timeout=_request_timeout,\n"
                 "        )\n"
                 "        return response_data.response\n"
+                "\n"
+                "    async def list_pod(\n"
+                "        self,\n"
+                "    ):\n"
+                "        response_data = await self.api_client.call_api(\n"
+                "            *_param,\n"
+                "            _request_timeout=_request_timeout\n"
+                "        )\n"
             )
 
             for _ in range(2):
@@ -318,7 +640,15 @@ class PythonPostprocessingTest(unittest.TestCase):
                 "            _preload_content=False,\n"
                 "            _request_timeout=_request_timeout,\n"
                 "        )\n"
-                "        return response_data.response\n",
+                "        return response_data.response\n"
+                "\n"
+                "    async def list_pod(\n"
+                "        self,\n"
+                "    ):\n"
+                "        response_data = await self.api_client.call_api(\n"
+                "            *_param,\n"
+                "            _request_timeout=_request_timeout\n"
+                "        )\n",
                 module.read_text(),
             )
 
@@ -330,6 +660,7 @@ class PythonPostprocessingTest(unittest.TestCase):
             api_directory = package_directory / "api"
             docs_directory.mkdir()
             api_directory.mkdir(parents=True)
+            (output_directory / "swagger.json").write_text('{"paths": {}, "definitions": {}}')
 
             readme = output_directory / "README.md"
             model_doc = docs_directory / "V1Pod.md"
