@@ -272,6 +272,14 @@ class PythonPostprocessingTest(unittest.TestCase):
                 "            _request_timeout=_request_timeout,\n"
                 "        )\n"
                 "        return response_data.response\n"
+                "\n"
+                "    async def list_pod(\n"
+                "        self,\n"
+                "    ):\n"
+                "        response_data = await self.api_client.call_api(\n"
+                "            *_param,\n"
+                "            _request_timeout=_request_timeout\n"
+                "        )\n"
             )
 
             for _ in range(2):
@@ -318,7 +326,15 @@ class PythonPostprocessingTest(unittest.TestCase):
                 "            _preload_content=False,\n"
                 "            _request_timeout=_request_timeout,\n"
                 "        )\n"
-                "        return response_data.response\n",
+                "        return response_data.response\n"
+                "\n"
+                "    async def list_pod(\n"
+                "        self,\n"
+                "    ):\n"
+                "        response_data = await self.api_client.call_api(\n"
+                "            *_param,\n"
+                "            _request_timeout=_request_timeout\n"
+                "        )\n",
                 module.read_text(),
             )
 

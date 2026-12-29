@@ -294,7 +294,7 @@ for path, file_type in [
                 text = re.sub(
                     r"(?ms)(^    async def "
                     r"[A-Za-z_][A-Za-z0-9_]*_without_preload_content\("
-                    r".*?^        response_data = "
+                    r"(?:(?!^    async def ).)*?^        response_data = "
                     r"await self\.api_client\.call_api\(\n"
                     r"            \*_param,\n)"
                     r"(?!            _preload_content=False,\n)",
