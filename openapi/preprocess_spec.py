@@ -263,6 +263,27 @@ def add_bearer_token_alias(spec, client_language):
     return spec
 
 
+# Properties whose empty value is not equivalent to an absent one: the API
+# server rejects a Pod create that sets PodSpec.overhead, even to {}.
+# Marking them nullable makes the Java generator leave them null instead of
+# initialising an empty map, so they are omitted on serialisation.
+# https://github.com/kubernetes-client/java/issues/3076
+NULLABLE_PROPERTIES = {
+    'io.k8s.api.core.v1.PodSpec': ['overhead'],
+}
+
+
+def add_nullable_properties(spec, client_language):
+    if client_language != 'java':
+        return spec
+    for model, properties in NULLABLE_PROPERTIES.items():
+        model_properties = spec['definitions'].get(model, {}).get('properties', {})
+        for prop in properties:
+            if prop in model_properties:
+                model_properties[prop]['x-nullable'] = True
+    return spec
+
+
 def add_codegen_request_body(operation, _):
     if 'parameters' in operation and len(operation['parameters']) > 0:
         if operation['parameters'][0].get('in') == 'body':
@@ -318,6 +339,7 @@ def process_swagger(spec, client_language, crd_mode=False):
     spec = add_custom_objects_spec(spec, client_language)
     spec = add_apidiscovery_definitions(spec)
     spec = add_bearer_token_alias(spec, client_language)
+    spec = add_nullable_properties(spec, client_language)
 
     if crd_mode:
         drop_paths(spec)
