@@ -283,5 +283,40 @@ class PythonPreprocessingTest(unittest.TestCase):
                 )
 
 
+
+class NullablePropertiesTest(unittest.TestCase):
+    # https://github.com/kubernetes-client/java/issues/3076
+    def test_marks_pod_spec_overhead_nullable_for_java_only(self):
+        spec = {
+            'swagger': '2.0',
+            'info': {'version': 'v1.0.0'},
+            'paths': {},
+            'definitions': {
+                'io.k8s.api.core.v1.PodSpec': {
+                    'type': 'object',
+                    'properties': {
+                        'overhead': {
+                            'type': 'object',
+                            'additionalProperties': {'type': 'string'},
+                        },
+                    },
+                },
+            },
+        }
+
+        java = process_swagger(copy.deepcopy(spec), 'java')
+        python = process_swagger(copy.deepcopy(spec), 'python')
+
+        self.assertIs(
+            True,
+            java['definitions']['v1.PodSpec']['properties']['overhead'][
+                'x-nullable'
+            ],
+        )
+        self.assertNotIn(
+            'x-nullable',
+            python['definitions']['v1.PodSpec']['properties']['overhead'],
+        )
+
 if __name__ == '__main__':
     unittest.main()
