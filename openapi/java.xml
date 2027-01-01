@@ -110,6 +110,8 @@
                 <useReflectionEqualsHashCode>false</useReflectionEqualsHashCode>
                 <!-- Skips the unused JsonNullable import for nullable properties; the only other output it changes (pom.xml, build.gradle, build.sbt, README.md) is listed in kubernetes/.openapi-generator-ignore. -->
                 <openApiNullable>false</openApiNullable>
+                <!-- Models accept unknown JSON fields (kept in additionalProperties) so a newer server's fields do not fail validation. -->
+                <disallowAdditionalPropertiesIfNotPresent>false</disallowAdditionalPropertiesIfNotPresent>
               </configOptions>
               <typeMappings>int-or-string=IntOrString,quantity=Quantity,patch=V1Patch</typeMappings>
               <importMappings>IntOrString=io.kubernetes.client.custom.IntOrString,Quantity=io.kubernetes.client.custom.Quantity,V1Patch=io.kubernetes.client.custom.V1Patch</importMappings>
